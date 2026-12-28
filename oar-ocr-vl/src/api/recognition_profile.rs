@@ -96,6 +96,8 @@ pub struct DocParserProfile {
     pub skip_region_blocks: bool,
     /// Read the text inside image regions with the text prompt.
     pub recognize_image_regions: bool,
+    /// Token budget of image regions. Text that uses it up is discarded.
+    pub image_region_max_tokens: Option<usize>,
     /// Native labels hidden in Markdown.
     pub markdown_ignore_labels: Vec<String>,
     /// Center captions and tables with HTML.
@@ -136,6 +138,7 @@ impl Default for DocParserProfile {
             skip_auxiliary_regions: true,
             skip_region_blocks: true,
             recognize_image_regions: false,
+            image_region_max_tokens: None,
             markdown_ignore_labels: crate::render::markdown::default_markdown_ignore_labels(),
             markdown_pretty: true,
             merge_labels: vec!["text".into()],
@@ -191,6 +194,12 @@ impl DocParserProfile {
     /// Set whether to read the text inside image regions with the text prompt.
     pub fn with_recognize_image_regions(mut self, value: bool) -> Self {
         self.recognize_image_regions = value;
+        self
+    }
+
+    /// Set the token budget of image regions.
+    pub fn with_image_region_max_tokens(mut self, value: Option<usize>) -> Self {
+        self.image_region_max_tokens = value;
         self
     }
 
@@ -285,6 +294,8 @@ pub struct DocParserOptions {
     pub skip_region_blocks: Option<bool>,
     /// Override whether to read the text inside image regions with the text prompt.
     pub recognize_image_regions: Option<bool>,
+    /// Override the token budget of image regions.
+    pub image_region_max_tokens: Option<usize>,
     /// Override the native labels hidden in Markdown.
     pub markdown_ignore_labels: Option<Vec<String>>,
     /// Override whether to center captions and tables with HTML.
@@ -349,6 +360,16 @@ impl DocParserOptions {
     /// blocker labels stop listing those regions.
     pub fn with_recognize_image_regions(mut self, value: bool) -> Self {
         self.recognize_image_regions = Some(value);
+        self
+    }
+
+    /// Override the token budget of image regions.
+    ///
+    /// Figures with little text can send the decoder counting or looping until
+    /// it runs out of tokens. Text that uses up this budget is discarded, on
+    /// backends that report token counts.
+    pub fn with_image_region_max_tokens(mut self, value: usize) -> Self {
+        self.image_region_max_tokens = Some(value);
         self
     }
 
@@ -440,6 +461,9 @@ impl DocParserOptions {
         if let Some(value) = &self.recognize_image_regions {
             profile.recognize_image_regions = *value;
         }
+        if self.image_region_max_tokens.is_some() {
+            profile.image_region_max_tokens = self.image_region_max_tokens;
+        }
         if let Some(value) = &self.markdown_ignore_labels {
             profile.markdown_ignore_labels = value.clone();
         }
@@ -496,6 +520,9 @@ impl DocParserOptions {
         }
         if overrides.recognize_image_regions.is_some() {
             self.recognize_image_regions = overrides.recognize_image_regions;
+        }
+        if overrides.image_region_max_tokens.is_some() {
+            self.image_region_max_tokens = overrides.image_region_max_tokens;
         }
         if overrides.markdown_ignore_labels.is_some() {
             self.markdown_ignore_labels = overrides.markdown_ignore_labels.clone();

@@ -58,6 +58,7 @@ For a custom OCR pair, pass `--det`, `--rec`, and `--dict` together to `ocr` or 
 | `parse --kv-cache-quantization` | Select `none` (default) or `q8` for supported single-sequence CUDA or Metal decoders. This is independent of decoder weight storage. |
 | `parse --region-batch-size` | Limit the number of regions decoded together. Omit for the model default. OpenOCRv2 batches up to eight crops per size bucket by default. |
 | `parse --image-text` | Read the text inside image regions with layout-composed models such as PaddleOCR-VL. Off by default, as for PaddleX's `use_ocr_for_image_block`. |
+| `parse --image-text-max-tokens` | Generated-token budget for each image region read by `--image-text`. Text that uses it up is discarded, because a figure that runs that long is usually a decoding loop. No separate budget by default. |
 | `--layout-dir`, `--max-tokens` | Local PaddleOCR-VL, GLM-OCR, TeleOCR, MiniCPM-OCR, OXR, and VenusOCR also require a V2/V3/V4 layout directory. Downloads default to V4. A token limit can yield partial output with warnings. |
 | `--workers`, `--batch-size` | Indra CPU workers and pages per batch, per replica. The default batch is max(8, 4 × workers). Smaller batches can leave workers idle. Accelerators require one worker. |
 

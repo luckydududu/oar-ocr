@@ -92,6 +92,10 @@ impl RecognitionBackend for PaddleOcrVl {
         self.generate_pipeline_raw(&images, &tasks, *options)
     }
 
+    fn count_tokens(&self, text: &str) -> Option<usize> {
+        Some(self.tokenizer().encode_fast(text, false).ok()?.len())
+    }
+
     fn mixed_task_batch_limit(&self, slots: usize) -> Option<usize> {
         self.continuous_batch_limit(slots)
     }

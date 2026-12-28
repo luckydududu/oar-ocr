@@ -10,7 +10,7 @@ Choose a checkpoint by its Hugging Face repository ID. The [VL quick start](../o
 - Pass one `PaddleOcrVlTask` per image to `generate`. Base tasks are `Ocr`, `Table`, `Formula` and `Chart`. Versions 1.5 onward add `Spotting` and `Seal`. The 1.6 region-aware refinement and the new 1.8 recognition weights use the 1.5 loader. The official 1.8 page pipeline pairs them with PP-DocLayoutV4.
 - Region crops follow PaddleX bounds of 112,896–1,003,520 pixels, or up to 1,605,632 for spotting. Standalone generation follows the checkpoint processor. `paddleocr_vl::postprocess_spotting_output(raw, width, height)` returns texts, pixel quadrilaterals and Markdown.
 - Charts are skipped by default. `PaddleOcrVl::with_chart_recognition(true)` extracts their data as HTML tables. Region cleanup rewrites math delimiters and truncates repetitions above 50 characters (5000 for tables). Formulas retain line breaks. Direct formula generation trims math wrappers, while element recognition also crops margins and rewrites delimiters.
-- Image regions are skipped by default. `DocParserOptions::with_recognize_image_regions(true)`, or `oar parse --image-text`, reads their text like PaddleX's `use_ocr_for_image_block`.
+- Image regions are skipped by default. `DocParserOptions::with_recognize_image_regions(true)`, or `oar parse --image-text`, reads their text like PaddleX's `use_ocr_for_image_block`. `with_image_region_max_tokens(n)`, or `--image-text-max-tokens n`, caps each region and discards text that uses up the budget.
 - Generation stops at either `</s>` or `<|end_of_sentence|>`. Upstream's generation config lists only the first.
 
 ## PP-DocLayout
