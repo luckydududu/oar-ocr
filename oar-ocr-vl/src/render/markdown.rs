@@ -64,7 +64,7 @@ fn centered_html(text: &str) -> String {
     format!("<div style=\"text-align: center;\">{content}</div>\n")
 }
 
-fn centered_table(html: &str) -> String {
+pub(crate) fn centered_table(html: &str) -> String {
     html.replace(
         "<table>",
         "<table border=1 style='margin: auto; word-wrap: break-word;'>",
@@ -77,6 +77,13 @@ fn centered_table(html: &str) -> String {
         "<td>",
         "<td style='text-align: center; word-wrap: break-word;'>",
     )
+}
+
+pub(crate) fn strip_table_envelope(html: &str) -> String {
+    html.replace("<html>", "")
+        .replace("</html>", "")
+        .replace("<body>", "")
+        .replace("</body>", "")
 }
 
 fn text_block(text: &str) -> String {
@@ -197,11 +204,7 @@ pub(crate) fn to_markdown_with_style(
             let html = if pretty {
                 centered_table(content)
             } else if style.strip_table_envelope {
-                content
-                    .replace("<html>", "")
-                    .replace("</html>", "")
-                    .replace("<body>", "")
-                    .replace("</body>", "")
+                strip_table_envelope(content)
             } else {
                 content.to_string()
             };

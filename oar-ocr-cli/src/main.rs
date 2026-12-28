@@ -16,7 +16,8 @@ use oar_ocr::{
     oarocr::{DetectionTiling, OAROCR, OARStructure, OARStructureBuilder},
 };
 use oar_ocr_vl::{
-    AnyPageParser, AnyPageParserLoadOptions, AnyPageParserModel, AnyPageParserOptions, PageParser,
+    AnyPageParser, AnyPageParserLoadOptions, AnyPageParserModel, AnyPageParserOptions,
+    PageDocument, PageParser,
 };
 use pdf::Input;
 use serde_json::Value;
@@ -37,6 +38,8 @@ const PAGE_BATCH_SIZE: usize = 8;
 struct Document {
     text: String,
     json: Value,
+    /// The parsed page, kept when tables are merged before writing.
+    page: Option<PageDocument>,
 }
 
 fn main() -> ExitCode {
@@ -112,6 +115,7 @@ fn run(cli: Cli) -> Result<()> {
         format,
         array: (format == PageFormat::Json && inputs.iter().any(|input| input.is_pdf()))
             || inputs.iter().map(|input| input.pages.len()).sum::<usize>() != 1,
+        merge_tables: matches!(&cli.command, Command::Parse(args) if args.merge_tables),
     };
     let total_pages: usize = inputs.iter().map(|input| input.pages.len()).sum();
     match &cli.command {
@@ -253,6 +257,7 @@ fn run(cli: Cli) -> Result<()> {
                                         page.to_markdown()
                                     },
                                     json: page.to_json(),
+                                    page: None,
                                 })
                             })
                             .collect()
@@ -285,6 +290,7 @@ fn run(cli: Cli) -> Result<()> {
                                     page.to_markdown()
                                 },
                                 json: page.to_json(),
+                                page: None,
                             })
                         })
                         .collect()
@@ -321,7 +327,7 @@ fn run(cli: Cli) -> Result<()> {
                     },
                     make_replica,
                     move |parser, images, pages, _| {
-                        parse_documents(parser, &images, &options, &pages[0].0, doclang)
+                        parse_documents(parser, &images, &options, &pages[0].0, mode)
                     },
                 );
             }
@@ -334,7 +340,7 @@ fn run(cli: Cli) -> Result<()> {
                 mode,
                 batch_size,
                 true,
-                |images, pages, _| parse_documents(&parser, &images, &options, pages[0].0, doclang),
+                |images, pages, _| parse_documents(&parser, &images, &options, pages[0].0, mode),
             )
         }
     }
@@ -345,7 +351,7 @@ fn parse_documents(
     images: &[RgbImage],
     options: &AnyPageParserOptions,
     input: &Input,
-    doclang: bool,
+    mode: OutputMode,
 ) -> Result<Vec<Document>> {
     let document = parser
         .parse_document(images, options)
@@ -361,29 +367,34 @@ fn parse_documents(
             for diagnostic in &page.diagnostics {
                 tracing::warn!("{}: {}", input.path.display(), diagnostic.message);
             }
-            let text = if doclang {
-                page.to_doclang()
-            } else {
-                page.markdown.clone().unwrap_or_else(|| {
-                    let blocks = page
-                        .blocks
-                        .iter()
-                        .filter_map(|b| b.content.as_deref())
-                        .collect::<Vec<_>>()
-                        .join("\n\n");
-                    if blocks.is_empty() {
-                        page.raw_output.clone().unwrap_or_default()
-                    } else {
-                        blocks
-                    }
-                })
-            };
-            Document {
-                text,
-                json: page.to_json(),
-            }
+            page_document(page, mode)
         })
         .collect())
+}
+
+fn page_document(page: PageDocument, mode: OutputMode) -> Document {
+    let text = if mode.format == PageFormat::Doclang {
+        page.to_doclang()
+    } else {
+        page.markdown.clone().unwrap_or_else(|| {
+            let blocks = page
+                .blocks
+                .iter()
+                .filter_map(|b| b.content.as_deref())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            if blocks.is_empty() {
+                page.raw_output.clone().unwrap_or_default()
+            } else {
+                blocks
+            }
+        })
+    };
+    Document {
+        text,
+        json: page.to_json(),
+        page: mode.merge_tables.then_some(page),
+    }
 }
 
 /// Assign each worker a device index, preserving repeated entries.
@@ -747,6 +758,7 @@ fn process_inputs(
     mut process: impl FnMut(Vec<RgbImage>, &[(&Input, usize)], usize) -> Result<Vec<Document>>,
 ) -> Result<()> {
     let mut out = io::stdout().lock();
+    let mut writer = PageWriter::new(&mut out, destinations.as_deref(), mode);
     let mut index = 0;
     let mut pages = inputs
         .iter()
@@ -778,14 +790,14 @@ fn process_inputs(
                 documents.len() == chunk.len(),
                 "pipeline returned an unexpected number of pages"
             );
-            for ((input, number), mut document) in chunk.into_iter().zip(documents) {
-                let path = destinations.as_ref().map(|paths| paths[index].clone());
-                write_document(&mut out, &mut document, input, number, path, mode, index)?;
+            for ((input, number), document) in chunk.into_iter().zip(documents) {
                 index += 1;
+                writer.push(document, input, number)?;
             }
             Ok(())
         },
     )?;
+    writer.flush()?;
     finish_output(&mut out, destinations.is_none(), mode)?;
     Ok(())
 }
@@ -796,6 +808,79 @@ fn process_inputs(
 struct OutputMode {
     format: PageFormat,
     array: bool,
+    /// Hold parsed pages back to merge tables continued on the next page.
+    merge_tables: bool,
+}
+
+/// Writes documents in input order. When tables are merged, the pages of a run
+/// are held back until the run is complete.
+struct PageWriter<'a, W: Write> {
+    out: &'a mut W,
+    destinations: Option<&'a [PathBuf]>,
+    mode: OutputMode,
+    index: usize,
+    pending: Vec<(Document, &'a Input, usize)>,
+}
+
+impl<'a, W: Write> PageWriter<'a, W> {
+    fn new(out: &'a mut W, destinations: Option<&'a [PathBuf]>, mode: OutputMode) -> Self {
+        Self {
+            out,
+            destinations,
+            mode,
+            index: 0,
+            pending: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, document: Document, input: &'a Input, number: usize) -> Result<()> {
+        // A run is consecutive pages of one PDF, or consecutive images.
+        let continues = self.mode.merge_tables
+            && self.pending.last().is_some_and(|(_, last, page)| {
+                if input.is_pdf() {
+                    std::ptr::eq(*last, input) && page + 1 == number
+                } else {
+                    !last.is_pdf()
+                }
+            });
+        if !continues {
+            self.flush()?;
+        }
+        self.pending.push((document, input, number));
+        if self.mode.merge_tables {
+            Ok(())
+        } else {
+            self.flush()
+        }
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        if self.pending.len() > 1 {
+            let mut pages: Vec<_> = self
+                .pending
+                .iter_mut()
+                .map(|(document, ..)| document.page.take().unwrap_or_default())
+                .collect();
+            oar_ocr_vl::merge_tables_across_pages(&mut pages);
+            for ((document, ..), page) in self.pending.iter_mut().zip(pages) {
+                *document = page_document(page, self.mode);
+            }
+        }
+        for (mut document, input, number) in self.pending.drain(..) {
+            let path = self.destinations.map(|paths| paths[self.index].clone());
+            write_document(
+                self.out,
+                &mut document,
+                input,
+                number,
+                path,
+                self.mode,
+                self.index,
+            )?;
+            self.index += 1;
+        }
+        Ok(())
+    }
 }
 
 /// Write one page's document: to its file under `--output`, or to stdout.
@@ -808,7 +893,7 @@ fn write_document(
     mode: OutputMode,
     index: usize,
 ) -> Result<()> {
-    let OutputMode { format, array } = mode;
+    let OutputMode { format, array, .. } = mode;
     let json = format == PageFormat::Json;
     let doclang = format == PageFormat::Doclang;
     if let Some(page) = document.json.get_mut("page") {
@@ -865,7 +950,7 @@ fn write_document(
 
 /// Close the document or JSON array streamed to stdout.
 fn finish_output(out: &mut impl Write, stdout: bool, mode: OutputMode) -> Result<()> {
-    let OutputMode { format, array } = mode;
+    let OutputMode { format, array, .. } = mode;
     if stdout && format == PageFormat::Doclang && array {
         writeln!(out, "</doclang>")?;
     }
@@ -949,8 +1034,8 @@ where
         },
     );
     let process = Arc::new(process);
-    let mut index = 0usize;
-    let write_chunk = |chunk_index: usize, documents: Result<Vec<Document>>| -> Result<()> {
+    let mut writer = PageWriter::new(&mut out, destinations.as_deref(), mode);
+    let mut write_chunk = |chunk_index: usize, documents: Result<Vec<Document>>| -> Result<()> {
         let batch = &batches[chunk_index];
         let documents = documents.with_context(|| match pages.get(batch.start) {
             Some((input, number)) => format!(
@@ -963,14 +1048,8 @@ where
             documents.len() == batch.len(),
             "pipeline returned an unexpected number of pages"
         );
-        for ((input, number), mut document) in pages[index..index + documents.len()]
-            .iter()
-            .cloned()
-            .zip(documents)
-        {
-            let path = destinations.as_ref().map(|paths| paths[index].clone());
-            write_document(&mut out, &mut document, &input, number, path, mode, index)?;
-            index += 1;
+        for ((input, number), document) in pages[batch.clone()].iter().zip(documents) {
+            writer.push(document, input, *number)?;
         }
         Ok(())
     };
@@ -982,8 +1061,9 @@ where
             let images = render(&chunk)?;
             process(replica, images, &chunk, starts[chunk_index])
         },
-        write_chunk,
+        &mut write_chunk,
     )?;
+    writer.flush()?;
     finish_output(&mut out, destinations.is_none(), mode)?;
     Ok(())
 }
@@ -1122,11 +1202,13 @@ mod tests {
         let mode = OutputMode {
             format: PageFormat::Doclang,
             array: true,
+            merge_tables: false,
         };
         let mut bytes = Vec::new();
         let mut document = Document {
             text: expected.into(),
             json: Value::Null,
+            page: None,
         };
         for index in 0..2 {
             write_document(&mut bytes, &mut document, &input, 1, None, mode, index).unwrap();
@@ -1136,6 +1218,91 @@ mod tests {
             String::from_utf8(bytes).unwrap().trim_end(),
             oar_ocr_vl::DocumentOutput::from_pages(vec![vl.clone(), vl]).to_doclang()
         );
+    }
+
+    #[test]
+    fn merged_tables_reach_every_output_and_stop_at_document_boundaries() -> Result<()> {
+        let page = |name: &str| {
+            let html = format!("<table><tr><td>Item</td></tr><tr><td>{name}</td></tr></table>");
+            PageDocument::default()
+                .with_size(100, 200)
+                .with_markdown(html.clone())
+                .with_blocks(vec![oar_ocr_vl::DocumentBlock {
+                    block_type: "table".into(),
+                    bbox: [0., 0., 1., 1.],
+                    angle: None,
+                    content: Some(html),
+                }])
+        };
+        let directory = tempfile::tempdir()?;
+        let open = |name: &str, data: &[u8]| -> Result<Input> {
+            let path = directory.path().join(name);
+            fs::write(&path, data)?;
+            Input::open(&path, None)
+        };
+        // Three empty pages are enough for the page bookkeeping.
+        let pdf = b"%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Count 3/Kids[3 0 R 3 0 R 3 0 R]/MediaBox[0 0 9 9]>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R>> endobj
+trailer <</Root 1 0 R>>";
+        let (a, b) = (open("a.png", b"")?, open("b.png", b"")?);
+        let (first, second) = (open("1.pdf", pdf)?, open("2.pdf", pdf)?);
+        // Consecutive images merge, as do consecutive pages of one PDF. The
+        // skipped second page and the next PDF each start a new run.
+        let pages = [
+            ("a", &a, 1),
+            ("b", &b, 1),
+            ("c", &first, 1),
+            ("d", &first, 3),
+            ("e", &second, 1),
+            ("f", &second, 2),
+        ];
+        let run = |merge_tables, format| -> Result<String> {
+            let mode = OutputMode {
+                format,
+                array: true,
+                merge_tables,
+            };
+            let mut out = Vec::new();
+            let mut writer = PageWriter::new(&mut out, None, mode);
+            for (name, input, number) in pages {
+                writer.push(page_document(page(name), mode), input, number)?;
+            }
+            writer.flush()?;
+            finish_output(&mut out, true, mode)?;
+            Ok(String::from_utf8(out)?)
+        };
+        for (merge, expected) in [
+            (true, ["ab", "", "c", "d", "ef", ""]),
+            (false, ["a", "b", "c", "d", "e", "f"]),
+        ] {
+            let json: Value = serde_json::from_str(&run(merge, PageFormat::Json)?)?;
+            for (value, names) in json.as_array().unwrap().iter().zip(expected) {
+                let html = if names.is_empty() {
+                    String::new()
+                } else {
+                    let rows: String = names
+                        .chars()
+                        .map(|name| format!("<tr><td>{name}</td></tr>"))
+                        .collect();
+                    format!("<table><tr><td>Item</td></tr>{rows}</table>")
+                };
+                assert_eq!(value["blocks"][0]["content"], html.as_str());
+                assert_eq!(value["markdown"], html.as_str());
+            }
+            let markdown = run(merge, PageFormat::Markdown)?;
+            assert_eq!(
+                markdown.matches("Item").count(),
+                expected.iter().filter(|names| !names.is_empty()).count()
+            );
+            let doclang = run(merge, PageFormat::Doclang)?;
+            assert_eq!(
+                doclang.matches("Item").count(),
+                markdown.matches("Item").count()
+            );
+        }
+        Ok(())
     }
 
     #[test]

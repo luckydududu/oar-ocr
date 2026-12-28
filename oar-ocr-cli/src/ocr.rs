@@ -146,7 +146,11 @@ pub(crate) fn document(
             }
         }
     }
-    Ok(Document { text, json })
+    Ok(Document {
+        text,
+        json,
+        page: None,
+    })
 }
 
 #[cfg(test)]
