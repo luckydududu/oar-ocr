@@ -184,6 +184,14 @@ impl<'a, B: RecognitionBackend + ?Sized> DocParser<'a, B> {
             profile.markdown_pretty = config.markdown_pretty;
         }
         self.options.apply(&mut profile);
+        if profile.recognize_image_regions
+            && self.options.merge_blocker_labels.is_none()
+            && let Some(labels) = &mut profile.merge_blocker_labels
+        {
+            // PaddleX drops these labels from `non_merge_labels` when it reads
+            // image blocks, so they take part in the text merge sequence.
+            labels.retain(|label| !IMAGE_LABELS.contains(&label.as_str()));
+        }
         self.config = DocParserConfig {
             crop_pad_ratio: profile.crop_pad_ratio,
             max_tokens: profile.max_tokens,
@@ -631,6 +639,10 @@ impl<'a, B: RecognitionBackend + ?Sized> DocParser<'a, B> {
             let Some(task) = self
                 .backend
                 .recognition_task_for_label(label, task_for_element_type(element.element_type))
+                .or_else(|| {
+                    (self.profile.recognize_image_regions && is_image_element(element.element_type))
+                        .then_some(RecognitionTask::Ocr)
+                })
             else {
                 continue;
             };
@@ -769,6 +781,10 @@ impl<'a, B: RecognitionBackend + ?Sized> DocParser<'a, B> {
             };
             if generated.trim().is_empty() {
                 continue;
+            }
+
+            if self.profile.recognize_image_regions && is_image_element(element.element_type) {
+                generated = truncate_repeated_tail(&generated);
             }
 
             // Apply repetition truncation if needed. Table markup is
@@ -923,6 +939,37 @@ fn is_auxiliary_element(element_type: LayoutElementType) -> bool {
             | LayoutElementType::Footer
             | LayoutElementType::FooterImage
             | LayoutElementType::AsideText
+    )
+}
+
+/// Labels PaddleX adds to its skipped blocks unless `use_ocr_for_image_block` is set.
+const IMAGE_LABELS: [&str; 3] = ["image", "header_image", "footer_image"];
+
+fn is_image_element(element_type: LayoutElementType) -> bool {
+    matches!(
+        element_type,
+        LayoutElementType::Image | LayoutElementType::HeaderImage | LayoutElementType::FooterImage
+    )
+}
+
+/// Keep one copy of a passage repeated until the end of the output.
+///
+/// Decoding a large figure can loop over several lines at once, which the
+/// single-line gates of the backend cleanup do not catch.
+fn truncate_repeated_tail(text: &str) -> String {
+    text::clean_repetition(
+        text,
+        false,
+        &text::RepetitionOptions {
+            algorithm: text::RepeatAlgorithm::PartialSuffix,
+            min_period: 10,
+            min_repeats: 3,
+            min_repeat_chars: 100,
+            retain_partial_tail: false,
+            trim: true,
+            trim_result: true,
+            ..Default::default()
+        },
     )
 }
 
@@ -1081,7 +1128,10 @@ fn compute_adjacent_text_merge_groups_with_profile(
     let candidates = elements.iter().enumerate().filter_map(|(idx, element)| {
         let label = element.label.as_deref().unwrap_or("");
         let blocked = profile.merge_blocker_labels.as_ref().map_or_else(
-            || NON_MERGE_LABELS.contains(&label),
+            || {
+                NON_MERGE_LABELS.contains(&label)
+                    && !(profile.recognize_image_regions && IMAGE_LABELS.contains(&label))
+            },
             |labels| labels.iter().any(|v| v == label),
         );
         (!blocked).then_some(idx)
@@ -1478,6 +1528,169 @@ mod tests {
             out.layout_elements[1].text.as_deref(),
             Some("recognized inline_formula")
         );
+    }
+
+    #[test]
+    fn image_regions_are_read_and_join_the_merge_sequence_on_request() {
+        /// Reads nothing but text by default, with the PaddleOCR-VL blockers.
+        struct FigureBackend(RefCell<Vec<(String, u32)>>);
+        impl RecognitionBackend for FigureBackend {
+            fn doc_parser_profile(&self) -> DocParserProfile {
+                DocParserProfile::default()
+                    .with_skip_auxiliary_regions(false)
+                    .with_table_figure_tokens(true)
+                    .with_render_style(
+                        crate::render::markdown::RenderStyle::default()
+                            .with_skip_empty_chunks(true),
+                    )
+                    .with_merge_blocker_labels(Some(
+                        ["image", "header_image", "footer_image", "seal", "table"]
+                            .map(str::to_string)
+                            .into(),
+                    ))
+            }
+            fn recognition_task_for_label(
+                &self,
+                label: &str,
+                suggested: Option<RecognitionTask>,
+            ) -> Option<RecognitionTask> {
+                suggested.filter(|_| !IMAGE_LABELS.contains(&label))
+            }
+            fn recognize(
+                &self,
+                _: RgbImage,
+                _: RecognitionTask,
+                _: usize,
+            ) -> Result<String, Error> {
+                panic!("labeled dispatch expected");
+            }
+            fn recognize_labeled_batch_with_options(
+                &self,
+                images: Vec<RgbImage>,
+                tasks: &[RecognitionTask],
+                labels: &[&str],
+                _: &GenerationOptions,
+            ) -> crate::BatchResult<String> {
+                let mut calls = self.0.borrow_mut();
+                Ok(images
+                    .iter()
+                    .zip(tasks)
+                    .zip(labels)
+                    .map(|((image, task), label)| {
+                        calls.push((label.to_string(), image.height()));
+                        Ok(match task {
+                            RecognitionTask::Table => {
+                                "<table><tr><td>[F2]</td></tr></table>".to_string()
+                            }
+                            _ if IMAGE_LABELS.contains(label) => "Press and hold the button\n\
+                                 until the light turns green.\n"
+                                .repeat(4),
+                            _ => format!("read {label}"),
+                        })
+                    })
+                    .collect())
+            }
+        }
+        let enabled = DocParserOptions::default().with_recognize_image_regions(true);
+        let run = |elements: Vec<LayoutDetectionElement>, options: DocParserOptions| {
+            let backend = FigureBackend(RefCell::default());
+            let parser = DocParser::new(&backend).with_options(options);
+            let page = parser
+                .parse(&StaticLayout::new(elements), RgbImage::new(300, 300))
+                .unwrap();
+            let markdown = parser.render_markdown(&page);
+            (page, markdown, backend.0.into_inner())
+        };
+        const FIGURE: &str = "Press and hold the button\nuntil the light turns green.";
+
+        // Two left-aligned paragraphs beside a figure: the figure blocks their
+        // merge while it is skipped, and splits the sequence once it is read.
+        let around = || {
+            vec![
+                element("text", 10., 10., 200., 50.),
+                element("image", 150., 40., 290., 90.),
+                element("text", 10., 55., 150., 95.),
+            ]
+        };
+        let (page, markdown, calls) = run(around(), DocParserOptions::default());
+        assert_eq!(calls, [("text".to_string(), 80)]);
+        assert_eq!(page.layout_elements[1].text, None);
+        assert_eq!(markdown, "read text");
+        let (page, markdown, calls) = run(around(), enabled.clone());
+        assert_eq!(
+            calls,
+            [
+                ("text".to_string(), 40),
+                ("image".to_string(), 50),
+                ("text".to_string(), 40)
+            ]
+        );
+        assert_eq!(page.layout_elements[1].text.as_deref(), Some(FIGURE));
+        assert_eq!(markdown, format!("read text\n\n{FIGURE}\n\nread text"));
+
+        // A figure outside the sequence no longer counts as an overlap, unless
+        // the caller lists the blockers.
+        let after = || {
+            let mut elements = around();
+            elements.swap(1, 2);
+            elements
+        };
+        let (_, _, calls) = run(after(), enabled.clone());
+        assert_eq!(calls.iter().filter(|(label, _)| label == "text").count(), 2);
+        let (_, _, calls) = run(
+            after(),
+            enabled
+                .clone()
+                .with_merge_blocker_labels(vec!["image".into()]),
+        );
+        assert!(calls.contains(&("text".to_string(), 80)));
+
+        // Page-margin images are read and stay hidden in Markdown.
+        let (page, markdown, _) = run(
+            vec![
+                element("header_image", 10., 0., 90., 20.),
+                element("text", 10., 30., 90., 60.),
+                element("footer_image", 10., 270., 90., 290.),
+            ],
+            enabled.clone(),
+        );
+        assert!(page.layout_elements.iter().all(|e| e.text.is_some()));
+        assert_eq!(markdown, "read text");
+
+        // The text of a figure inside a table follows its image reference.
+        let in_table = || {
+            vec![
+                element("table", 10., 10., 290., 290.),
+                element("image", 30., 30., 90., 90.),
+            ]
+        };
+        let image = r#"<img src="image_2.png" alt="Image" />"#;
+        for (options, cell) in [
+            (DocParserOptions::default(), image.to_string()),
+            (enabled, format!("{image}\n\n{FIGURE}\n\n")),
+        ] {
+            let (page, _, _) = run(in_table(), options);
+            assert_eq!(
+                page.layout_elements[0].text.as_deref(),
+                Some(format!("<table><tr><td>{cell}</td></tr></table>").as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_tail_keeps_one_copy_and_short_or_varied_text() {
+        let passage = "Hold for 5 seconds.\nThe light turns green.\n\n";
+        assert_eq!(
+            truncate_repeated_tail(&format!("Title\n{}Hold for", passage.repeat(6))),
+            format!("Title\n{}", passage.trim_end())
+        );
+        for text in [
+            passage.repeat(2),
+            "ON OFF ON OFF ON OFF".to_string(),
+            (0..40).map(|i| format!("Terminal {i}\n")).collect(),
+        ] {
+            assert_eq!(truncate_repeated_tail(&text), text.trim());
+        }
     }
 
     #[test]

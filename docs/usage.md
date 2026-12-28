@@ -981,6 +981,8 @@ cargo run -p oar-ocr-vl --features cuda \
 
 Settings resolve from the backend's `DocParserProfile`, then an explicitly supplied `DocParserConfig`, then `DocParserOptions`. Per-call options override parser options. Custom backends use the default profile; use `with_options` for individual overrides.
 
+Image regions are left unread by default. Pass `DocParserOptions::default().with_recognize_image_regions(true)` to read the text in them.
+
 Profiles select token budgets, crop merging, label actions, error handling and Markdown styles. `LayoutPostprocessOptions` controls NMS, containment and mask geometry. A `PagePreprocessor` transforms each page once before layout; region boxes refer to that prepared canvas.
 
 Use `parser.render_markdown(&result)` for the selected profile's formatting. See the [crate guide](vl-models.md#docparser) for backend profiles and Markdown assembly, and the [runnable DocParser example](../oar-ocr-vl/examples/doc_parser.rs) for CLI usage.
