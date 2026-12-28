@@ -67,10 +67,15 @@ impl RecognitionBackend for PaddleOcrVl {
         max_tokens: usize,
     ) -> Result<String, Error> {
         let task = task(requested);
-        self.generate_pipeline_raw(&[image], &[task], crate::GenerationOptions::new(max_tokens))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| Error::invalid_input("PaddleOCR-VL: no result returned"))?
+        self.generate_pipeline_raw(
+            &[image],
+            &[task],
+            crate::GenerationOptions::new(max_tokens),
+            None,
+        )?
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::invalid_input("PaddleOCR-VL: no result returned"))?
     }
 
     fn recognize_batch(
@@ -89,7 +94,24 @@ impl RecognitionBackend for PaddleOcrVl {
         options: &crate::GenerationOptions,
     ) -> BatchResult<String> {
         let tasks: Vec<_> = tasks.iter().copied().map(task).collect();
-        self.generate_pipeline_raw(&images, &tasks, *options)
+        self.generate_pipeline_raw(&images, &tasks, *options, None)
+    }
+
+    fn recognize_labeled_batch_with_budgets(
+        &self,
+        images: Vec<RgbImage>,
+        tasks: &[RecognitionTask],
+        labels: &[&str],
+        budgets: &[usize],
+        options: &crate::GenerationOptions,
+    ) -> BatchResult<String> {
+        if labels.len() != tasks.len() || budgets.len() != tasks.len() {
+            return Err(Error::invalid_input(
+                "region label, budget and task counts differ",
+            ));
+        }
+        let tasks: Vec<_> = tasks.iter().copied().map(task).collect();
+        self.generate_pipeline_raw(&images, &tasks, *options, Some(budgets))
     }
 
     fn count_tokens(&self, text: &str) -> Option<usize> {

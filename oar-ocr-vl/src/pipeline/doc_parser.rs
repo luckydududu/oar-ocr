@@ -582,7 +582,7 @@ impl<'a, B: RecognitionBackend + ?Sized> DocParser<'a, B> {
             .collect();
         let mut merged = vec![false; sorted_elements.len()];
 
-        type Job<'a> = (usize, RgbImage, RecognitionTask, &'a str);
+        type Job<'a> = (usize, RgbImage, RecognitionTask, &'a str, usize);
         let mixed_limit = (self.region_batch_size > 1)
             .then(|| self.backend.mixed_task_batch_limit(self.region_batch_size))
             .flatten();
@@ -592,25 +592,35 @@ impl<'a, B: RecognitionBackend + ?Sized> DocParser<'a, B> {
             mixed_limit.unwrap_or_else(|| self.region_batch_size.saturating_mul(8).max(8));
         let mut pending = 0;
         let mut generated_by_element: Vec<_> = (0..sorted_elements.len()).map(|_| None).collect();
-        let mut flush = |(_, budget, _), mut jobs: Vec<Job<'_>>| -> Result<(), Error> {
+        let mut flush = |(_, max_tokens, _), mut jobs: Vec<Job<'_>>| -> Result<(), Error> {
             if mixed_limit.is_some() {
                 // Start expensive tables first, including on fixed CUDA graphs.
-                jobs.sort_by_key(|(_, img, task, _)| {
+                jobs.sort_by_key(|(_, img, task, ..)| {
                     std::cmp::Reverse((
                         *task == RecognitionTask::Table,
                         u64::from(img.width()) * u64::from(img.height()),
                     ))
                 });
             }
-            let (indices, images, tasks, labels): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) =
-                jobs.into_iter().collect();
-            let mut options = GenerationOptions::new(budget);
+            let (indices, images, tasks, labels, budgets): (
+                Vec<_>,
+                Vec<_>,
+                Vec<_>,
+                Vec<_>,
+                Vec<_>,
+            ) = jobs.into_iter().collect();
+            let mut options = GenerationOptions::new(max_tokens);
             if mixed_limit.is_some() {
                 options = options.with_region_batch_size(self.region_batch_size);
             }
-            let results = self
-                .backend
-                .recognize_labeled_batch_with_options(images, &tasks, &labels, &options)?;
+            let results = if budgets.iter().any(|&budget| budget < max_tokens) {
+                self.backend.recognize_labeled_batch_with_budgets(
+                    images, &tasks, &labels, &budgets, &options,
+                )?
+            } else {
+                self.backend
+                    .recognize_labeled_batch_with_options(images, &tasks, &labels, &options)?
+            };
             if results.len() != indices.len() {
                 return Err(Error::invalid_input(format!(
                     "recognition backend returned {} results for {} inputs",
@@ -730,17 +740,17 @@ impl<'a, B: RecognitionBackend + ?Sized> DocParser<'a, B> {
                 .map_or(self.config.max_tokens, |budget| {
                     budget.min(self.config.max_tokens)
                 });
-            let max_tokens = match self.image_region_budget(element.element_type) {
-                Some(budget) => budget.min(max_tokens),
-                None => max_tokens,
-            };
+            // Not part of the batch key: splitting batches changes readings.
+            let budget = self
+                .image_region_budget(element.element_type)
+                .map_or(max_tokens, |budget| budget.min(max_tokens));
             let key = (
                 mixed_limit.is_none().then_some(task),
                 max_tokens,
                 self.backend.recognition_batch_key(&cropped, task),
             );
             let queue: &mut Vec<_> = queues.entry(key).or_default();
-            queue.push((idx, cropped, task, label));
+            queue.push((idx, cropped, task, label, budget));
             pending += 1;
             // Keep only nonempty queues. At the global crop cap, drain the fullest
             // queue, using the ordered batch key to break ties as before.
@@ -1561,7 +1571,7 @@ mod tests {
 
     #[test]
     fn image_text_that_uses_up_its_budget_is_discarded() {
-        /// Emits one word per token of the budget, and stops early on text.
+        /// Emits one word per token up to the shared limit, ignoring budgets.
         struct Counting(RefCell<Vec<usize>>);
         impl RecognitionBackend for Counting {
             fn count_tokens(&self, text: &str) -> Option<usize> {
@@ -1612,7 +1622,77 @@ mod tests {
         );
         let mut budgets = backend.0.into_inner();
         budgets.sort_unstable();
-        assert_eq!(budgets, [100, 100, 100, 4096]);
+        assert_eq!(budgets, [4096; 4]);
+    }
+
+    #[test]
+    fn image_budgets_do_not_split_batches() {
+        /// Batches every task together and records each batch it receives.
+        type Batch = (Vec<String>, Vec<usize>, usize);
+        struct Mixed(RefCell<Vec<Batch>>);
+        impl RecognitionBackend for Mixed {
+            fn mixed_task_batch_limit(&self, _: usize) -> Option<usize> {
+                Some(8)
+            }
+            fn recommended_region_batch_size(&self) -> usize {
+                8
+            }
+            fn recognize(
+                &self,
+                _: RgbImage,
+                _: RecognitionTask,
+                _: usize,
+            ) -> Result<String, Error> {
+                panic!("labeled dispatch expected");
+            }
+            fn recognize_labeled_batch_with_options(
+                &self,
+                images: Vec<RgbImage>,
+                tasks: &[RecognitionTask],
+                labels: &[&str],
+                options: &GenerationOptions,
+            ) -> crate::BatchResult<String> {
+                let budgets = vec![options.max_new_tokens; labels.len()];
+                self.recognize_labeled_batch_with_budgets(images, tasks, labels, &budgets, options)
+            }
+            fn recognize_labeled_batch_with_budgets(
+                &self,
+                images: Vec<RgbImage>,
+                _: &[RecognitionTask],
+                labels: &[&str],
+                budgets: &[usize],
+                options: &GenerationOptions,
+            ) -> crate::BatchResult<String> {
+                self.0.borrow_mut().push((
+                    labels.iter().map(|label| label.to_string()).collect(),
+                    budgets.to_vec(),
+                    options.max_new_tokens,
+                ));
+                Ok(images.iter().map(|_| Ok("text".into())).collect())
+            }
+        }
+        let run = |options: DocParserOptions| {
+            let elements = vec![
+                element("text", 0., 0., 100., 60.),
+                element("image", 0., 70., 100., 120.),
+                element("text", 0., 130., 100., 150.),
+            ];
+            let backend = Mixed(RefCell::default());
+            DocParser::new(&backend)
+                .with_options(options.with_recognize_image_regions(true))
+                .parse(&StaticLayout::new(elements), RgbImage::new(300, 300))
+                .unwrap();
+            backend.0.into_inner()
+        };
+        let labels = ["text", "image", "text"].map(str::to_string).to_vec();
+        assert_eq!(
+            run(DocParserOptions::default()),
+            [(labels.clone(), vec![4096; 3], 4096)]
+        );
+        assert_eq!(
+            run(DocParserOptions::default().with_image_region_max_tokens(100)),
+            [(labels, vec![4096, 100, 4096], 4096)]
+        );
     }
 
     #[test]

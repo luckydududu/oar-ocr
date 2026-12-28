@@ -203,7 +203,7 @@ impl Ernie4_5Model {
     pub(in super::super) fn generate_continuous(
         &self,
         prompts: &[PreparedPrompt],
-        budget: usize,
+        budget: impl Fn(usize) -> usize,
         capacity: usize,
         lm_head: &super::LinearLayer,
         is_stop: impl Fn(u32) -> bool,
@@ -251,7 +251,7 @@ impl Ernie4_5Model {
                     if !stopped {
                         tokens.push(token);
                     }
-                    if stopped || tokens.len() == budget {
+                    if stopped || tokens.len() >= budget(request) {
                         *owner = None;
                         continue;
                     }
@@ -265,7 +265,7 @@ impl Ernie4_5Model {
                             slot,
                             tokens,
                             position,
-                            budget,
+                            budget(request),
                             &is_stop,
                         )?;
                         *owner = None;

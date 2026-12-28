@@ -239,6 +239,7 @@ impl PaddleOcrVl {
         images: &[RgbImage],
         tasks: &[PaddleOcrVlTask],
         options: crate::GenerationOptions,
+        budgets: Option<&[usize]>,
     ) -> crate::error::BatchResult<String> {
         if images.len() != tasks.len() {
             return Err(Error::invalid_input(
@@ -252,7 +253,7 @@ impl PaddleOcrVl {
         config.min_pixels = 112_896;
         config.max_pixels = 1_003_520;
         Ok(self
-            .generate_tokens_internal(images, tasks, options, None, Some(&config))?
+            .generate_tokens_internal(images, tasks, options, budgets, None, Some(&config))?
             .into_iter()
             .map(|tokens| self.decode_tokens_raw(&tokens))
             .collect())
@@ -361,6 +362,7 @@ impl PaddleOcrVl {
             crate::GenerationOptions::new(max_new_tokens),
             None,
             None,
+            None,
         )?;
         Ok(results
             .into_iter()
@@ -397,6 +399,7 @@ impl PaddleOcrVl {
             crate::GenerationOptions::new(max_new_tokens),
             None,
             None,
+            None,
         )
     }
 
@@ -416,6 +419,7 @@ impl PaddleOcrVl {
                 std::slice::from_ref(image),
                 &[task],
                 crate::GenerationOptions::new(max_new_tokens),
+                None,
                 Some(&mut step_top),
                 None,
             )?
@@ -430,11 +434,15 @@ impl PaddleOcrVl {
         images: &[RgbImage],
         tasks: &[PaddleOcrVlTask],
         options: crate::GenerationOptions,
+        budgets: Option<&[usize]>,
         mut step_top: Option<&mut Vec<[(u32, f32); 3]>>,
         image_config: Option<&PaddleOcrVlImageProcessorConfig>,
     ) -> Result<Vec<Vec<u32>>, Error> {
         let max_new_tokens = options.max_new_tokens;
         let batch_size = images.len();
+        // The shared limit sizes graphs and caches; a budget only stops its row.
+        let budget =
+            |row: usize| budgets.map_or(max_new_tokens, |budgets| budgets[row].min(max_new_tokens));
 
         let image_inputs = processing::preprocess_tasks(
             images,
@@ -480,7 +488,7 @@ impl PaddleOcrVl {
             && let Some(capacity) = self.llm.batch_capacity(max_seq_len, max_new_tokens)
             && let Some(ids) = self.llm.generate_continuous(
                 &prompts,
-                max_new_tokens,
+                budget,
                 capacity,
                 &self.lm_head,
                 |token| token == self.eos_token_id || Some(token) == self.sep_token_id,
@@ -591,6 +599,7 @@ impl PaddleOcrVl {
                         finished[i] = true;
                     } else {
                         generated[i].push(tok);
+                        finished[i] = generated[i].len() >= budget(i);
                     }
                 }
             }
@@ -607,7 +616,7 @@ impl PaddleOcrVl {
                 use crate::runtime::ngram_spec;
                 let (ids, _) = ngram_spec::resume(
                     std::mem::take(&mut generated[0]),
-                    max_new_tokens,
+                    budget(0),
                     max_seq_len,
                     |block, offset| {
                         let tokens = Tensor::new(block, &self.device)?.unsqueeze(0)?;
