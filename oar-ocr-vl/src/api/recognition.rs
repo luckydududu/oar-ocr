@@ -147,6 +147,22 @@ pub trait RecognitionBackend {
         self.recognize_batch_with_options(images, tasks, options)
     }
 
+    /// Recognize labeled regions, stopping each one at its own token budget.
+    ///
+    /// Budgets never exceed `options.max_new_tokens`. Batches are formed as if
+    /// every region had that shared limit, so a region that stops on its own
+    /// reads the same with or without a budget. The default ignores budgets.
+    fn recognize_labeled_batch_with_budgets(
+        &self,
+        images: Vec<RgbImage>,
+        tasks: &[RecognitionTask],
+        labels: &[&str],
+        _budgets: &[usize],
+        options: &GenerationOptions,
+    ) -> BatchResult<String> {
+        self.recognize_labeled_batch_with_options(images, tasks, labels, options)
+    }
+
     /// Optionally predict a reading-order permutation for detected regions.
     /// Boxes use source-image pixels. `None` preserves the detector's order.
     fn predict_reading_order(
@@ -273,6 +289,17 @@ impl<T: RecognitionBackend + ?Sized> RecognitionBackend for &T {
         options: &GenerationOptions,
     ) -> BatchResult<String> {
         (**self).recognize_labeled_batch_with_options(images, tasks, labels, options)
+    }
+
+    fn recognize_labeled_batch_with_budgets(
+        &self,
+        images: Vec<RgbImage>,
+        tasks: &[RecognitionTask],
+        labels: &[&str],
+        budgets: &[usize],
+        options: &GenerationOptions,
+    ) -> BatchResult<String> {
+        (**self).recognize_labeled_batch_with_budgets(images, tasks, labels, budgets, options)
     }
 
     fn predict_reading_order(
