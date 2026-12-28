@@ -290,6 +290,15 @@ cargo run --release -p oar-ocr-vl --example openocrv2 -- --model-dir OpenOCRv2 -
 - Both fine-tunes use the [Nemotron parser](#nemotron-35-parse) for printed Thai and English. They return ordered blocks and HTML tables. Use local weights or the pinned Hugging Face downloads (see [snapshot revisions](models.md#openthai-markdown-and-nemotron-35-parse)). Both have OpenMDW-1.1 weights and separately attributed MIT tokenizers.
 - Version 2.2 changes weights and retains the 2.0 prompt, tokenizer and image processor. Its ID selects `NemotronParseOutput::OpenThai`, also available with `NemotronParse::with_output`. Blank pages return empty before inference. Headers and footers stay in blocks and are omitted from Markdown. Formulas use one `$$...$$` pair, sara am uses one character, and unit row and column spans are dropped. The upstream package additionally supports rotating and dewarping photos.
 
+## Tables across pages
+
+`merge_tables_across_pages(&mut pages)` merges tables that continue on the next page, for any model that returns table blocks with HTML content. Pass consecutive pages of one document. `oar parse --merge-tables` applies it to each PDF, and to images passed one after another.
+
+- It ports the basic rules of PaddleX 3.8 `merge_tables_across_pages`: the last table of a page and the first of the next one are merged when only headers, footers, page numbers, footnotes, seals or a "continued" caption lie between them, their widths differ by less than 10%, and the column count of the tables or of the facing rows agrees. Up to five repeated header rows are dropped. The model-assisted merging of PaddleOCR-VL-1.8's document post-processing is not included.
+- The first page's block gets the whole table. The blocks it continues on keep their position with empty content, and each page's Markdown changes accordingly. Call `DocumentOutput::from_pages(pages)` afterwards to rebuild the document Markdown.
+- Rows moved from the N-th page refer to its figures as `page_N_image_M.png`.
+- Pages with a native DocLang transcript, and tables whose HTML is not found in the page Markdown, are left unchanged.
+
 ## DocParser
 
 Pair any `LayoutSource` with a `RecognitionBackend` for ordered crop recognition (see the [composition example](../oar-ocr-vl/README.md#document-parsing-pipeline)). PaddleOCR-VL, GLM-OCR, TeleOCR, MiniCPM-OCR, OXR, and VenusOCR use this path in the unified loader. jina-ocr-v1, MonkeyOCRv2, OvisOCR2/3, WeVisDoc, Xiaomi-OCR-0, HunyuanOCR, and both MinerU families also accept externally detected crops and offer native page parsers. HPD-Parsing and Youtu use their native page protocols.

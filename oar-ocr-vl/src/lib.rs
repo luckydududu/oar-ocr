@@ -208,6 +208,7 @@ pub use candle_core::DType;
 pub use doc_parser::{DocParser, DocParserConfig, DocParserOptions, DocParserProfile};
 pub use document::dpp::{DppBlockOptions, DppOptions, DppOutput, DppPageContext};
 pub use document::page::{DocumentBlock, DocumentOutput, PageDocument, ParseDiagnostic};
+pub use document::table_merge::merge_tables_across_pages;
 pub use error::{BatchResult, Error, ProcessingStage, Result};
 pub use geometry::{BoundingBox, Point};
 pub use layout::{

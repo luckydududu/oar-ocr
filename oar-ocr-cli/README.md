@@ -58,6 +58,7 @@ For a custom OCR pair, pass `--det`, `--rec`, and `--dict` together to `ocr` or 
 | `parse --kv-cache-quantization` | Select `none` (default) or `q8` for supported single-sequence CUDA or Metal decoders. This is independent of decoder weight storage. |
 | `parse --region-batch-size` | Limit the number of regions decoded together. Omit for the model default. OpenOCRv2 batches up to eight crops per size bucket by default. |
 | `parse --image-text` | Read the text inside image regions with layout-composed models such as PaddleOCR-VL. Off by default, as for PaddleX's `use_ocr_for_image_block`. |
+| `parse --merge-tables` | Merge a table continued on the next page of a PDF, or on the next image, into its first page. The continuing pages keep an empty table block. Off by default. |
 | `--layout-dir`, `--max-tokens` | Local PaddleOCR-VL, GLM-OCR, TeleOCR, MiniCPM-OCR, OXR, and VenusOCR also require a V2/V3/V4 layout directory. Downloads default to V4. A token limit can yield partial output with warnings. |
 | `--workers`, `--batch-size` | Indra CPU workers and pages per batch, per replica. The default batch is max(8, 4 × workers). Smaller batches can leave workers idle. Accelerators require one worker. |
 
@@ -65,6 +66,7 @@ For a custom OCR pair, pass `--det`, `--rec`, and `--dict` together to `ocr` or 
 
 Pass individual files. All commands recognize PDFs by the `%PDF-` signature and render selected pages on white as needed. The CLI uses the same image loader as the Rust library. It detects the format from the file contents and keeps the original resolution, even when a JPEG has a `.png` extension. Directory recursion and service modes are unsupported. For model-specific rendering sizes, weight terms, and multi-page context, see the [VL model reference](https://github.com/GreatV/oar-ocr/blob/main/docs/vl-models.md).
 
+- **Merged tables.** With `parse --merge-tables`, pages of a run are written together once the run has been parsed. A run is consecutive pages of one PDF, or images passed one after another.
 - **Files.** An image produces `<stem>.md`, `.json`, or `.doclang`. A PDF uses `<stem>_p<N>` with the original 1-based page number. Plain text also uses `.md`. Writes are incremental, so earlier output can survive a later error.
 - **Stdout.** Image text has no header. PDF text and Markdown include `<!-- filename: page N -->`. DocLang is one document with `<page_break/>` between pages. Granite preserves its native single-page XML. Other parsers convert blocks or Markdown.
 - **JSON.** One image produces an object. Multiple images or any PDF produce an array, even for one selected PDF page. Structure, Indra, and parse add `source` to the [page schema](https://github.com/GreatV/oar-ocr/blob/main/docs/page-format.md). Dimensions are rendered pixels and `page.index` is the original zero-based page (0 for an image). Indra uses the upright page. OCR uses pixel regions and confidence, with `page_number` and `input_path` for PDFs.

@@ -137,7 +137,11 @@ pub(crate) fn recognize(
             } else {
                 page.markdown
             };
-            Document { text, json }
+            Document {
+                text,
+                json,
+                page: None,
+            }
         })
         .collect())
 }

@@ -296,8 +296,11 @@ pub(crate) struct Parse {
     /// Read the text inside image regions, for layout-composed models
     #[arg(long)]
     pub(crate) image_text: bool,
+    /// Merge tables continued on the next page of a PDF or on the next image
+    #[arg(long)]
+    pub(crate) merge_tables: bool,
     /// Print supported model IDs without loading models
-    #[arg(long, conflicts_with_all = ["model", "recognizer", "images", "model_dir", "layout_dir", "source", "max_tokens", "region_batch_size", "image_text", "quantization", "kv_cache_quantization", "dtype"])]
+    #[arg(long, conflicts_with_all = ["model", "recognizer", "images", "model_dir", "layout_dir", "source", "max_tokens", "region_batch_size", "image_text", "merge_tables", "quantization", "kv_cache_quantization", "dtype"])]
     pub(crate) list_models: bool,
     #[arg(long, value_enum, default_value = "markdown")]
     pub(crate) format: PageFormat,
@@ -585,6 +588,9 @@ mod tests {
         assert!(!args.image_text);
         let cli = Cli::try_parse_from(["oar", "parse", "--image-text", "page.png"]).unwrap();
         assert!(matches!(cli.command, Command::Parse(args) if args.image_text));
+        assert!(!args.merge_tables);
+        let cli = Cli::try_parse_from(["oar", "parse", "--merge-tables", "page.png"]).unwrap();
+        assert!(matches!(cli.command, Command::Parse(args) if args.merge_tables));
         let cli =
             Cli::try_parse_from(["oar", "parse", "--region-batch-size", "1", "page.png"]).unwrap();
         assert!(matches!(cli.command, Command::Parse(args) if args.region_batch_size == Some(1)));
