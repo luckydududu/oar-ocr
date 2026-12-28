@@ -730,6 +730,10 @@ impl<'a, B: RecognitionBackend + ?Sized> DocParser<'a, B> {
                 .map_or(self.config.max_tokens, |budget| {
                     budget.min(self.config.max_tokens)
                 });
+            let max_tokens = match self.image_region_budget(element.element_type) {
+                Some(budget) => budget.min(max_tokens),
+                None => max_tokens,
+            };
             let key = (
                 mixed_limit.is_none().then_some(task),
                 max_tokens,
@@ -784,7 +788,25 @@ impl<'a, B: RecognitionBackend + ?Sized> DocParser<'a, B> {
             }
 
             if self.profile.recognize_image_regions && is_image_element(element.element_type) {
-                generated = truncate_repeated_tail(&generated);
+                let cleaned = truncate_repeated_tail(&generated);
+                // A loop that was cut leaves usable text; anything else that
+                // ran out of tokens is not a reading of the figure. Trimmed
+                // whitespace makes the count fall slightly short of the budget.
+                let exhausted = cleaned == generated.trim()
+                    && self
+                        .image_region_budget(element.element_type)
+                        .zip(self.backend.count_tokens(&generated))
+                        .is_some_and(|(budget, used)| used >= budget - budget / 32);
+                if exhausted {
+                    diagnostics.push(ParseDiagnostic {
+                        block_index: Some(idx),
+                        stage: "recognition".into(),
+                        message: "image region text used up its token budget and was discarded"
+                            .into(),
+                    });
+                    continue;
+                }
+                generated = cleaned;
             }
 
             // Apply repetition truncation if needed. Table markup is
@@ -904,6 +926,13 @@ impl<'a, B: RecognitionBackend + ?Sized> DocParser<'a, B> {
     ) -> Result<String, Error> {
         let result = self.parse(layout, image)?;
         Ok(self.render_markdown(&result))
+    }
+
+    /// Token budget of an image region that is read, when one is set.
+    fn image_region_budget(&self, element_type: LayoutElementType) -> Option<usize> {
+        self.profile
+            .image_region_max_tokens
+            .filter(|_| self.profile.recognize_image_regions && is_image_element(element_type))
     }
 
     fn recognize_full_image(
@@ -1528,6 +1557,62 @@ mod tests {
             out.layout_elements[1].text.as_deref(),
             Some("recognized inline_formula")
         );
+    }
+
+    #[test]
+    fn image_text_that_uses_up_its_budget_is_discarded() {
+        /// Emits one word per token of the budget, and stops early on text.
+        struct Counting(RefCell<Vec<usize>>);
+        impl RecognitionBackend for Counting {
+            fn count_tokens(&self, text: &str) -> Option<usize> {
+                Some(text.split_whitespace().count())
+            }
+            fn recognize(
+                &self,
+                image: RgbImage,
+                _: RecognitionTask,
+                max_tokens: usize,
+            ) -> Result<String, Error> {
+                self.0.borrow_mut().push(max_tokens);
+                Ok(match image.height() {
+                    50 => (1..max_tokens).map(|n| format!("{n}\n")).collect(),
+                    60 => "Press and hold the button\n".repeat(max_tokens / 5 + 1),
+                    _ => "short label".into(),
+                })
+            }
+        }
+        let elements = vec![
+            element("image", 0., 0., 100., 50.),
+            element("image", 0., 60., 100., 120.),
+            element("image", 0., 130., 100., 160.),
+            element("text", 0., 170., 100., 190.),
+        ];
+        let backend = Counting(RefCell::default());
+        let page = DocParser::new(&backend)
+            .with_options(
+                DocParserOptions::default()
+                    .with_recognize_image_regions(true)
+                    .with_image_region_max_tokens(100),
+            )
+            .parse(&StaticLayout::new(elements), RgbImage::new(300, 300))
+            .unwrap();
+        let texts: Vec<_> = page
+            .layout_elements
+            .iter()
+            .map(|element| element.text.as_deref())
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                None,
+                Some("Press and hold the button"),
+                Some("short label"),
+                Some("short label")
+            ]
+        );
+        let mut budgets = backend.0.into_inner();
+        budgets.sort_unstable();
+        assert_eq!(budgets, [100, 100, 100, 4096]);
     }
 
     #[test]

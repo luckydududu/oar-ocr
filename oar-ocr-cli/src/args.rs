@@ -299,6 +299,9 @@ pub(crate) struct Parse {
     /// Merge tables continued on the next page of a PDF or on the next image
     #[arg(long)]
     pub(crate) merge_tables: bool,
+    /// Discard image text that reaches this many generated tokens
+    #[arg(long, requires = "image_text", value_name = "N", value_parser = positive)]
+    pub(crate) image_text_max_tokens: Option<usize>,
     /// Print supported model IDs without loading models
     #[arg(long, conflicts_with_all = ["model", "recognizer", "images", "model_dir", "layout_dir", "source", "max_tokens", "region_batch_size", "image_text", "merge_tables", "quantization", "kv_cache_quantization", "dtype"])]
     pub(crate) list_models: bool,
@@ -591,6 +594,12 @@ mod tests {
         assert!(!args.merge_tables);
         let cli = Cli::try_parse_from(["oar", "parse", "--merge-tables", "page.png"]).unwrap();
         assert!(matches!(cli.command, Command::Parse(args) if args.merge_tables));
+        let limit = ["oar", "parse", "--image-text-max-tokens", "64", "page.png"];
+        assert!(Cli::try_parse_from(limit).is_err());
+        let cli = Cli::try_parse_from([&limit[..], &["--image-text"]].concat()).unwrap();
+        assert!(
+            matches!(cli.command, Command::Parse(args) if args.image_text_max_tokens == Some(64))
+        );
         let cli =
             Cli::try_parse_from(["oar", "parse", "--region-batch-size", "1", "page.png"]).unwrap();
         assert!(matches!(cli.command, Command::Parse(args) if args.region_batch_size == Some(1)));

@@ -64,6 +64,11 @@ pub trait RecognitionBackend {
         None
     }
 
+    /// Count the tokens `text` encodes to, when the backend has a tokenizer.
+    fn count_tokens(&self, _text: &str) -> Option<usize> {
+        None
+    }
+
     /// Generate text/content for one cropped image region.
     fn recognize(
         &self,
@@ -210,6 +215,10 @@ impl<T: RecognitionBackend + ?Sized> RecognitionBackend for &T {
 
     fn region_token_budget(&self, label: &str, task: RecognitionTask) -> Option<usize> {
         (**self).region_token_budget(label, task)
+    }
+
+    fn count_tokens(&self, text: &str) -> Option<usize> {
+        (**self).count_tokens(text)
     }
 
     fn recognize(
