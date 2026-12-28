@@ -301,6 +301,9 @@ fn run(cli: Cli) -> Result<()> {
             if let Some(tokens) = args.max_tokens {
                 options = options.with_max_new_tokens(tokens);
             }
+            if args.image_text {
+                options.doc_parser = options.doc_parser.with_recognize_image_regions(true);
+            }
             if multi {
                 let make_replica = replica_factory(devices.len(), |index| {
                     load_parser(args, model, &devices[index])

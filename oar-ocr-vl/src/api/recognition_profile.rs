@@ -94,6 +94,8 @@ pub struct DocParserProfile {
     pub skip_auxiliary_regions: bool,
     /// Skip hierarchical region blocks.
     pub skip_region_blocks: bool,
+    /// Read the text inside image regions with the text prompt.
+    pub recognize_image_regions: bool,
     /// Native labels hidden in Markdown.
     pub markdown_ignore_labels: Vec<String>,
     /// Center captions and tables with HTML.
@@ -133,6 +135,7 @@ impl Default for DocParserProfile {
             crop_pad_ratio: 0.,
             skip_auxiliary_regions: true,
             skip_region_blocks: true,
+            recognize_image_regions: false,
             markdown_ignore_labels: crate::render::markdown::default_markdown_ignore_labels(),
             markdown_pretty: true,
             merge_labels: vec!["text".into()],
@@ -182,6 +185,12 @@ impl DocParserProfile {
     /// Set whether to skip hierarchical region blocks.
     pub fn with_skip_region_blocks(mut self, value: bool) -> Self {
         self.skip_region_blocks = value;
+        self
+    }
+
+    /// Set whether to read the text inside image regions with the text prompt.
+    pub fn with_recognize_image_regions(mut self, value: bool) -> Self {
+        self.recognize_image_regions = value;
         self
     }
 
@@ -274,6 +283,8 @@ pub struct DocParserOptions {
     pub skip_auxiliary_regions: Option<bool>,
     /// Override whether to skip hierarchical region blocks.
     pub skip_region_blocks: Option<bool>,
+    /// Override whether to read the text inside image regions with the text prompt.
+    pub recognize_image_regions: Option<bool>,
     /// Override the native labels hidden in Markdown.
     pub markdown_ignore_labels: Option<Vec<String>>,
     /// Override whether to center captions and tables with HTML.
@@ -328,6 +339,16 @@ impl DocParserOptions {
     /// Override whether to skip hierarchical region blocks.
     pub fn with_skip_region_blocks(mut self, value: bool) -> Self {
         self.skip_region_blocks = Some(value);
+        self
+    }
+
+    /// Override whether to read the text inside image regions with the text prompt.
+    ///
+    /// Applies to `image`, `header_image` and `footer_image` regions, like
+    /// `use_ocr_for_image_block` in PaddleX. Unless set explicitly, the merge
+    /// blocker labels stop listing those regions.
+    pub fn with_recognize_image_regions(mut self, value: bool) -> Self {
+        self.recognize_image_regions = Some(value);
         self
     }
 
@@ -416,6 +437,9 @@ impl DocParserOptions {
         if let Some(value) = &self.skip_region_blocks {
             profile.skip_region_blocks = *value;
         }
+        if let Some(value) = &self.recognize_image_regions {
+            profile.recognize_image_regions = *value;
+        }
         if let Some(value) = &self.markdown_ignore_labels {
             profile.markdown_ignore_labels = value.clone();
         }
@@ -469,6 +493,9 @@ impl DocParserOptions {
         }
         if overrides.skip_region_blocks.is_some() {
             self.skip_region_blocks = overrides.skip_region_blocks;
+        }
+        if overrides.recognize_image_regions.is_some() {
+            self.recognize_image_regions = overrides.recognize_image_regions;
         }
         if overrides.markdown_ignore_labels.is_some() {
             self.markdown_ignore_labels = overrides.markdown_ignore_labels.clone();

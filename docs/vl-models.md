@@ -10,6 +10,7 @@ Choose a checkpoint by its Hugging Face repository ID. The [VL quick start](../o
 - Pass one `PaddleOcrVlTask` per image to `generate`. Base tasks are `Ocr`, `Table`, `Formula` and `Chart`. Versions 1.5 onward add `Spotting` and `Seal`. The 1.6 region-aware refinement and the new 1.8 recognition weights use the 1.5 loader. The official 1.8 page pipeline pairs them with PP-DocLayoutV4.
 - Region crops follow PaddleX bounds of 112,896–1,003,520 pixels, or up to 1,605,632 for spotting. Standalone generation follows the checkpoint processor. `paddleocr_vl::postprocess_spotting_output(raw, width, height)` returns texts, pixel quadrilaterals and Markdown.
 - Charts are skipped by default. `PaddleOcrVl::with_chart_recognition(true)` extracts their data as HTML tables. Region cleanup rewrites math delimiters and truncates repetitions above 50 characters (5000 for tables). Formulas retain line breaks. Direct formula generation trims math wrappers, while element recognition also crops margins and rewrites delimiters.
+- Image regions are skipped by default. `DocParserOptions::with_recognize_image_regions(true)`, or `oar parse --image-text`, reads their text like PaddleX's `use_ocr_for_image_block`.
 - Generation stops at either `</s>` or `<|end_of_sentence|>`. Upstream's generation config lists only the first.
 
 ## PP-DocLayout
@@ -294,6 +295,8 @@ cargo run --release -p oar-ocr-vl --example openocrv2 -- --model-dir OpenOCRv2 -
 Pair any `LayoutSource` with a `RecognitionBackend` for ordered crop recognition (see the [composition example](../oar-ocr-vl/README.md#document-parsing-pipeline)). PaddleOCR-VL, GLM-OCR, TeleOCR, MiniCPM-OCR, OXR, and VenusOCR use this path in the unified loader. jina-ocr-v1, MonkeyOCRv2, OvisOCR2/3, WeVisDoc, Xiaomi-OCR-0, HunyuanOCR, and both MinerU families also accept externally detected crops and offer native page parsers. HPD-Parsing and Youtu use their native page protocols.
 
 Settings apply in order from the backend's `DocParserProfile` through an explicit `DocParserConfig` to `DocParserOptions`. Per-call options override parser options. Use `with_options` on either parser and `LayoutPageParserOptions::with_doc_parser_options` for individual overrides. `StructureResult::to_markdown` uses the shared renderer. `DocParser::render_markdown` and the cached page Markdown use the selected profile.
+
+`DocParserOptions::with_recognize_image_regions(true)` reads `image`, `header_image` and `footer_image` regions with the text prompt, whichever backend is used. The content appears in the block and, for `image`, in Markdown. Text of a figure inside a table follows its image reference. As in PaddleX, these regions then join the reading sequence used for merging text crops and no longer block a merge by overlap. A passage of at least 10 characters repeated three or more times at the end of the output is kept once. Small text in a figure covering a whole page can be misread because the crop is scaled to the model's pixel limit.
 
 | Backend | Region budget | Assembly |
 | --- | --- | --- |
